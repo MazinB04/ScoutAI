@@ -17,6 +17,7 @@ app.add_middleware(
 
 class ResearchRequest(BaseModel):
     query: str
+    mode: str = "balanced"
 
 class SourceItem(BaseModel):
     title: str
@@ -24,11 +25,22 @@ class SourceItem(BaseModel):
     content: str
     score: float
 
+class EvaluationScores(BaseModel):
+    factuality: int
+    source_quality: int
+    completeness: int
+
+class AgentTrace(BaseModel):
+    draft: str
+    critiques: List[str]
+
 class ResearchResponse(BaseModel):
     query: str
     sub_queries: List[str]
     sources: List[SourceItem]
     report: str
+    scores: EvaluationScores
+    trace: AgentTrace
 
 agent = ResearchAgent()
 
@@ -40,7 +52,7 @@ def read_root():
 async def perform_research(request: ResearchRequest):
     try:
         logger.info(f"Received research request for: {request.query}")
-        result = await agent.execute_research(request.query)
+        result = await agent.execute_research(request.query, request.mode)
         return result
     except Exception as e:
         logger.error(f"Error during research: {e}")

@@ -11,9 +11,17 @@ class ResearchAgent:
         self.vector_store = VectorStore()
         self.summarizer = Summarizer()
 
-    async def execute_research(self, query: str) -> Dict[str, Any]:
+    async def execute_research(self, query: str, mode: str = "balanced") -> Dict[str, Any]:
         """Orchestrates the full research workflow."""
-        logger.info(f"Starting research execution for query: {query}")
+        logger.info(f"Starting research execution for query: {query} (Mode: {mode})")
+        
+        # 0. Check Agent Memory
+        logger.info("Checking agent memory for similar past tasks...")
+        past_memories = self.vector_store.search_memory(query, n_results=1)
+        memory_context = ""
+        if past_memories:
+            logger.info("Found relevant past research. Injecting into context.")
+            memory_context = f"\n\n[PAST RESEARCH MEMORY]\n{past_memories[0]['content']}\n"
         
         # 1. Planning Step
         sub_queries = await self.summarizer.plan_research(query)
@@ -49,12 +57,61 @@ class ResearchAgent:
         # but for MVP we can pass all results to the LLM (or top N).
         top_context = all_results[:10] # LLM context window safety
         
-        # 4. Report Generation Step
-        report = await self.summarizer.generate_report(query, top_context)
+        # Add memory context to top_context if it exists
+        if memory_context:
+            top_context.append({"title": "Past Agent Memory", "url": "local_memory", "content": memory_context, "score": 1.0})
+            
+        # 4. Report Generation Step (Writer)
+        logger.info("Drafting initial report...")
+        draft = await self.summarizer.generate_report(query, top_context)
+        
+        # 5. Critic Gate (Loop)
+        if mode == "fast":
+            max_revisions = 0
+        elif mode == "research":
+            max_revisions = 3
+        else: # balanced
+            max_revisions = 1
+            
+        revision_count = 0
+        final_report = draft
+        critique_history = []
+        
+        while revision_count < max_revisions:
+            logger.info(f"Critic is reviewing the draft (Attempt {revision_count + 1})...")
+            critique = await self.summarizer.critique_draft(query, final_report, top_context)
+            critique_history.append(critique)
+            
+            if "REJECT:" in critique.upper():
+                logger.info("Critic REJECTED the draft. Forcing revision...")
+                final_report = await self.summarizer.revise_draft(query, final_report, critique, top_context)
+                revision_count += 1
+            elif "The draft is good." in critique:
+                logger.info("Critic APPROVED the draft.")
+                break
+            else:
+                logger.info("Critic provided feedback. Revising...")
+                final_report = await self.summarizer.revise_draft(query, final_report, critique, top_context)
+                revision_count += 1
+            
+        # 7. Evaluation Step
+        logger.info("Evaluating final report...")
+        scores = await self.summarizer.evaluate_report(query, final_report, top_context)
+
+        trace = {
+            "draft": draft,
+            "critiques": critique_history
+        }
+        
+        # 8. Save to Memory
+        logger.info("Saving final report to memory...")
+        self.vector_store.add_memory(query, final_report)
         
         return {
             "query": query,
             "sub_queries": sub_queries,
             "sources": all_results,
-            "report": report
+            "report": final_report,
+            "scores": scores,
+            "trace": trace
         }
